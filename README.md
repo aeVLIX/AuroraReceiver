@@ -12,7 +12,7 @@ Turn your Windows PC into a **Bluetooth speaker** for your phone or tablet. Play
 ## Features
 
 - **Receive audio over Bluetooth** (A2DP) from phones and tablets, using Windows' built-in `AudioPlaybackConnection`.
-- **Smooth playback**: Aurora plays the stream itself with a small jitter buffer (about 0.2 s, growing up to 0.5 s on a weak link) and inaudible clock-drift correction. Windows' own playback path keeps almost no buffer and crackles when Bluetooth packets arrive late. You can turn this off in Settings.
+- **Smooth playback**: Aurora plays the stream itself with a small jitter buffer (about 0.3 s, growing up to 0.6 s on a weak link) and inaudible clock-drift correction. Windows' own playback path keeps almost no buffer and crackles when Bluetooth packets arrive late. You can turn this off in Settings.
 - **Several devices at once**, mixed together.
 - **Runs in the background**: closing the window hides it to the tray; the tray panel has volume and quick toggles.
 - **Auto-connect** remembered devices at start, and reconnect on its own after a device drops.

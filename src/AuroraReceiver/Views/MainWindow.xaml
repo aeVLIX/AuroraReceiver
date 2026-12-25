@@ -219,7 +219,7 @@
                                 <ToggleButton Style="{StaticResource Switch}" HorizontalAlignment="Right" IsChecked="{Binding AutoReconnect}"/>
                             </Grid>
                             <Grid Margin="0,10">
-                                <StackPanel Margin="0,0,60,0"><TextBlock Text="Smooth playback" FontSize="14"/><TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Text="Buffers a little audio so Bluetooth hiccups don't crackle. Adds about 0.2 s of delay."/></StackPanel>
+                                <StackPanel Margin="0,0,60,0"><TextBlock Text="Smooth playback" FontSize="14"/><TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Text="Buffers a little audio so Bluetooth hiccups don't crackle. Adds about 0.3 s of delay."/></StackPanel>
                                 <ToggleButton Style="{StaticResource Switch}" HorizontalAlignment="Right" IsChecked="{Binding SmoothPlayback}" AutomationProperties.Name="Smooth playback"/>
                             </Grid>
                             <Grid Margin="0,10">

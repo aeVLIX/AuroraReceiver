@@ -11,7 +11,7 @@ namespace AuroraReceiver.Services.Audio;
 /// Windows normally plays a received Bluetooth stream through its own "listen" path, which keeps
 /// only a few milliseconds of audio in hand. Bluetooth delivers audio in bursts (packets regularly
 /// arrive 50-120 ms late, more with Wi-Fi busy on the same radio), so that path runs dry and the
-/// music crackles. This player records the phone's stream itself, keeps ~200 ms in a jitter buffer,
+/// music crackles. This player records the phone's stream itself, keeps ~300 ms in a jitter buffer,
 /// and plays it on the default output. The phone's and the sound card's clocks drift apart slowly,
 /// so the playback rate is nudged by a few hundredths of a percent to keep the buffer level steady
 /// (inaudible, no pitch change you could hear). Windows' own copy is muted meanwhile.
@@ -21,7 +21,8 @@ namespace AuroraReceiver.Services.Audio;
 /// </summary>
 internal sealed class StreamPlayer : IDisposable
 {
-    private const double TargetSeconds = 0.20;   // total buffered audio (jitter buffer + output buffer)
+    private const double TargetSeconds = 0.30;   // total buffered audio (jitter buffer + output buffer)
+    private const double MaxSeconds = 0.60;      // the buffer grows up to this on a weak Bluetooth link
     private const long RenderBufferHns = 150 * 10_000; // 150 ms output buffer
     private const uint PollMs = 25;              // ~31 ms with the default system timer
     private const double IdleAfterSeconds = 3;   // stop the output stream after this much silence
@@ -44,6 +45,9 @@ internal sealed class StreamPlayer : IDisposable
 
     public int Underruns { get; private set; }
 
+    /// <summary>True once the player has reached Windows audio (used by a watchdog).</summary>
+    public volatile bool Ready;
+
     public void Start() => _thread.Start();
 
     public void Dispose()
@@ -64,6 +68,7 @@ internal sealed class StreamPlayer : IDisposable
         try
         {
             en = NewEnumerator();
+            Ready = true;
             Log($"player for '{_deviceName}' (container {_container}) started");
             try { en.RegisterEndpointNotificationCallback(notify); } catch { }
             int failures = 0;
@@ -180,14 +185,14 @@ internal sealed class StreamPlayer : IDisposable
             capClient = Service<IAudioCaptureClient>(cap);
 
             var ring = new Ring(rate * channels * 2, channels); // 2 s capacity
-            int target = (int)(rate * TargetSeconds);
+            int target = (int)(rate * TargetSeconds), maxTarget = (int)(rate * MaxSeconds);
             int lowWater = rate / 100; // 10 ms left in the output = about to run dry
             var scratch = new float[rate * channels / 5];
 
             bool playing = false, idle = true;
             double avgLevel = target, appliedRatio = 1;
             int fadeIn = 0, dropCounter = 0, loggedUnderruns = 0;
-            long silentSince = Stopwatch.GetTimestamp(), nextOpenTry = 0, nextRateChange = 0, nextLog = 0;
+            long silentSince = Stopwatch.GetTimestamp(), nextOpenTry = 0, nextRateChange = 0, nextLog = 0, lastData = 0;
 
             cap.Start();
             Log($"playing '{sessionName}' ({rate} Hz)");
@@ -212,6 +217,19 @@ internal sealed class StreamPlayer : IDisposable
                     for (int i = 0; i < samples && !loud; i += 8) loud = Math.Abs(scratch[i]) > 0.00003f;
                     capClient.ReleaseBuffer(frames);
 
+                    if (!idle && playing && lastData != 0)
+                    {
+                        // Bluetooth just went quiet for this long. Keep at least 1.5x that (+50 ms) in
+                        // hand, so the next delay like it is absorbed before it can run the buffer dry.
+                        double gap = (now - lastData) / (double)Stopwatch.Frequency;
+                        int needed = (int)(rate * (gap * 1.5 + 0.05));
+                        if (needed > target && target < maxTarget)
+                        {
+                            target = Math.Min(maxTarget, needed);
+                            Log($"{_deviceName}: Bluetooth delay of {gap * 1000:0} ms, buffer now {target * 1000 / rate} ms");
+                        }
+                    }
+                    lastData = now;
                     if (loud)
                     {
                         silentSince = now;
@@ -293,8 +311,8 @@ internal sealed class StreamPlayer : IDisposable
                     {
                         // Ran dry: fill with silence and build the buffer up again before resuming.
                         Underruns++;
-                        // A weak link needs more in hand: grow the buffer 50 ms per underrun, up to 0.5 s.
-                        if (target < rate / 2) target = Math.Min(rate / 2, target + rate / 20);
+                        // A weak link needs more in hand: grow the buffer 50 ms per underrun, up to 0.6 s.
+                        if (target < maxTarget) target = Math.Min(maxTarget, target + rate / 20);
                         playing = false;
                         render.WriteSilence(Math.Min(space - take, rate / 50));
                     }

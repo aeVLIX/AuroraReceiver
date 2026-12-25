@@ -32,6 +32,9 @@ public sealed class ReceiverService : IDisposable
 
     public bool EnumerationDone { get; private set; }
 
+    /// <summary>Raised when a player can't reach Windows audio at all (see AudioHealth).</summary>
+    public event Action? AudioStuck;
+
     public void Start()
     {
         Audio.ListenSessions.UnmuteAll(); // in case Aurora was ended while playing
@@ -93,8 +96,18 @@ public sealed class ReceiverService : IDisposable
     private void StartPlayer(DeviceItem device)
     {
         if (!_settings.SmoothPlayback || device.Player != null) return;
-        device.Player = new Audio.StreamPlayer(device.ContainerId, device.Name);
-        device.Player.Start();
+        var player = new Audio.StreamPlayer(device.ContainerId, device.Name);
+        device.Player = player;
+        player.Start();
+
+        // Watchdog: a healthy player reaches Windows audio within milliseconds.
+        var check = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(15) };
+        check.Tick += (_, _) =>
+        {
+            check.Stop();
+            if (device.Player == player && !player.Ready) AudioStuck?.Invoke();
+        };
+        check.Start();
     }
 
     private static void StopPlayer(DeviceItem device)

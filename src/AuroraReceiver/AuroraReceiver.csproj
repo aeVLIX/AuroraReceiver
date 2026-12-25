@@ -13,7 +13,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>Aurora Receiver</Product>
     <AssemblyTitle>Aurora Receiver</AssemblyTitle>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Description>Turns this PC into a Bluetooth speaker. Made by AI (Anthropic's Claude).</Description>
 
     <!-- Keep the footprint small: workstation non-concurrent GC (fewer threads, less memory). -->

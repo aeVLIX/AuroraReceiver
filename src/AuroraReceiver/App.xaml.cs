@@ -2,6 +2,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using AuroraReceiver.Services;
+using AuroraReceiver.Services.Audio;
 using AuroraReceiver.Views;
 
 namespace AuroraReceiver;
@@ -26,7 +27,15 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         // Single instance: a second launch just brings the running one forward.
-        _mutex = new Mutex(true, InstanceName, out bool first);
+        // After a self-restart (--recovered) the old process may still be closing: wait for it.
+        bool recovered = e.Args.Contains("--recovered");
+        bool first;
+        if (recovered)
+        {
+            _mutex = new Mutex(false, InstanceName);
+            try { first = _mutex.WaitOne(15000); } catch (AbandonedMutexException) { first = true; }
+        }
+        else _mutex = new Mutex(true, InstanceName, out first);
         if (!first)
         {
             try { EventWaitHandle.OpenExisting(ShowEventName).Set(); } catch { }
@@ -34,7 +43,7 @@ public partial class App : Application
             return;
         }
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-        _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, (_, _) => Dispatcher.InvokeAsync(() => ShowMain()), null, -1, false);
+        _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, (_, _) => Dispatcher.InvokeAsync(() => { if (VM != null) ShowMain(); }), null, -1, false);
 
         base.OnStartup(e);
 
@@ -46,6 +55,16 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => LogError(ex.ExceptionObject as Exception);
         // Sign-out, shutdown, or an installer asking us to close: quit cleanly (restores Windows' audio settings).
         SessionEnding += (_, _) => Quit();
+
+        StartAsync(e, recovered);
+    }
+
+    private async void StartAsync(StartupEventArgs e, bool recovered)
+    {
+        // Don't touch Windows audio before it is ready (e.g. right after a restart for updates).
+        await AudioHealth.WaitUntilReadyAsync();
+        if (IsQuitting) return;
+        _recovered = recovered;
 
         var settings = AppSettings.Load();
         ThemeManager.Apply(settings.Theme);
@@ -63,6 +82,7 @@ public partial class App : Application
             if (connected) Tray.Notify($"{device.Name} connected", "Its audio now plays on this PC.");
             else Tray.Notify($"{device.Name} disconnected", VM.AutoReconnect ? "It can reconnect by itself when it's back in range." : "Open Aurora Receiver to connect again.");
         };
+        VM.Receiver.AudioStuck += OnAudioStuck;
         VM.Receiver.Start();
 
         if (e.Args.Contains("--tray")) ScheduleTrim();
@@ -71,7 +91,7 @@ public partial class App : Application
         if (!settings.AiNoticeShown)
         {
             // One-time notice, so people who run the portable version (no installer) see it too.
-            Dispatcher.InvokeAsync(() =>
+            _ = Dispatcher.InvokeAsync(() =>
             {
                 var notice = new AiNoticeWindow();
                 if (_main is { IsVisible: true }) notice.Owner = _main;
@@ -147,6 +167,31 @@ public partial class App : Application
     }
 
     public bool IsQuitting { get; private set; }
+    private bool _recovered;
+
+    /// <summary>
+    /// A player couldn't reach Windows audio (this process's connection to it is broken, which a
+    /// restart of Aurora fixes). Restart quietly, once; if it happens again, tell the user.
+    /// </summary>
+    private void OnAudioStuck()
+    {
+        if (IsQuitting) return;
+        if (_recovered)
+        {
+            Services.Audio.StreamPlayer.Log("audio still not responding after a restart");
+            Tray.Notify("Windows audio isn't responding", "If there's no sound or it crackles, restart Aurora Receiver or your PC.");
+            return;
+        }
+        Services.Audio.StreamPlayer.Log("audio not responding: restarting Aurora");
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--tray --recovered") { UseShellExecute = false });
+        }
+        catch (Exception ex) { LogError(ex); return; }
+        // Quit normally, but never hang here if a Windows audio call is stuck.
+        new Thread(() => { Thread.Sleep(6000); Environment.Exit(0); }) { IsBackground = true }.Start();
+        Quit();
+    }
 
     public void Quit()
     {
