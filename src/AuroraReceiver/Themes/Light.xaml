@@ -1,0 +1,39 @@
+﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="BgBase" Color="#F4F1FB"/>
+    <RadialGradientBrush x:Key="GlowA" Center="0.12,0.2" GradientOrigin="0.12,0.2" RadiusX="0.45" RadiusY="0.6">
+        <GradientStop Color="#FFFFD6E8" Offset="0"/><GradientStop Color="#00FFD6E8" Offset="1"/>
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="GlowB" Center="0.85,0.12" GradientOrigin="0.85,0.12" RadiusX="0.5" RadiusY="0.65">
+        <GradientStop Color="#FFC9E4FF" Offset="0"/><GradientStop Color="#00C9E4FF" Offset="1"/>
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="GlowC" Center="0.6,0.95" GradientOrigin="0.6,0.95" RadiusX="0.5" RadiusY="0.6">
+        <GradientStop Color="#FFD9CCFF" Offset="0"/><GradientStop Color="#00D9CCFF" Offset="1"/>
+    </RadialGradientBrush>
+
+    <SolidColorBrush x:Key="PanelBg" Color="#BFFFFFFF"/>
+    <SolidColorBrush x:Key="PanelBorder" Color="#F2FFFFFF"/>
+    <SolidColorBrush x:Key="Text" Color="#1E1B3A"/>
+    <SolidColorBrush x:Key="TextMuted" Color="#6A6690"/>
+    <SolidColorBrush x:Key="TextFaint" Color="#8A86AD"/>
+    <SolidColorBrush x:Key="Chip" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="ChipHover" Color="#F6F3FF"/>
+    <SolidColorBrush x:Key="ChipBorder" Color="#EBE6F7"/>
+    <SolidColorBrush x:Key="ChipOn" Color="#EFEAFF"/>
+    <SolidColorBrush x:Key="ChipOnBorder" Color="#CFC4FF"/>
+    <SolidColorBrush x:Key="ChipOnText" Color="#5A46D6"/>
+    <SolidColorBrush x:Key="PrimaryBg" Color="#1E1B3A"/>
+    <SolidColorBrush x:Key="PrimaryFg" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Track" Color="#E6E1F5"/>
+    <SolidColorBrush x:Key="IconBg" Color="#F1EDFB"/>
+    <SolidColorBrush x:Key="Divider" Color="#121E1B3A"/>
+    <SolidColorBrush x:Key="Hover" Color="#0F1E1B3A"/>
+    <SolidColorBrush x:Key="Accent" Color="#7B66F5"/>
+    <SolidColorBrush x:Key="Good" Color="#22B573"/>
+    <SolidColorBrush x:Key="Warn" Color="#D9822B"/>
+    <SolidColorBrush x:Key="HeroInner" Color="#EBFFFFFF"/>
+    <SolidColorBrush x:Key="TabStrip" Color="#99FFFFFF"/>
+    <SolidColorBrush x:Key="TabOn" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="ThumbFill" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="ThumbShadow" Color="#335A3CA0"/>
+</ResourceDictionary>

@@ -1,0 +1,9 @@
+bin/
+obj/
+dist/
+*.user
+.vs/
+
+# Local build output and design work (screenshots may show personal device names)
+/AuroraReceiver/
+/designs/

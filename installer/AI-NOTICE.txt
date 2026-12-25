@@ -1,0 +1,18 @@
+PLEASE READ: THIS APP WAS MADE BY AI
+
+Aurora Receiver was designed and written by an AI (Anthropic's Claude),
+at the request of a user, and published by that user.
+
+It has been tested on real hardware (sound quality, CPU use, several
+devices at once), but it has not been reviewed line by line by a
+professional developer. It may still have bugs.
+
+Use it at your own risk. It is provided "as is", without warranty of
+any kind (see the MIT license).
+
+What it does:
+  - Turns this PC into a Bluetooth speaker for your phone or tablet.
+  - Runs quietly in the system tray.
+  - Changes nothing on your system except: a "start with Windows" entry
+    if you turn that on, and its settings in
+    %LOCALAPPDATA%\AuroraReceiver.
