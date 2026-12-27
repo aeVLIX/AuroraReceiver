@@ -188,6 +188,10 @@ internal sealed class StreamPlayer : IDisposable
             int target = (int)(rate * TargetSeconds), maxTarget = (int)(rate * MaxSeconds);
             int lowWater = rate / 100; // 10 ms left in the output = about to run dry
             var scratch = new float[rate * channels / 5];
+            var repaired = new float[scratch.Length];
+            var concealer = new Concealer(channels, rate);
+            int glitches = 0, loggedGaps = 0, loggedClicks = 0, loggedGlitches = 0;
+            long nextRepairLog = 0;
 
             bool playing = false, idle = true;
             double avgLevel = target, appliedRatio = 1;
@@ -208,6 +212,7 @@ internal sealed class StreamPlayer : IDisposable
                 while (packet > 0)
                 {
                     capClient.GetBuffer(out IntPtr data, out uint frames, out uint flags, out _, out _);
+                    if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) glitches++;
                     bool loud = false;
                     int samples = (int)frames * channels;
                     if (scratch.Length < samples) scratch = new float[samples];
@@ -233,13 +238,18 @@ internal sealed class StreamPlayer : IDisposable
                     if (loud)
                     {
                         silentSince = now;
-                        if (idle) { idle = false; playing = false; ring.Clear(); }
+                        if (idle) { idle = false; playing = false; ring.Clear(); concealer.Reset(); }
                     }
-                    if (!idle && !ring.Write(scratch, (int)frames))
+                    if (!idle)
                     {
-                        // Far too much buffered (output was stuck): drop back to the target.
-                        ring.Skip(ring.Frames - target);
-                        ring.Write(scratch, (int)frames);
+                        // Patch lost packets and clicks that the weak radio link left in the audio.
+                        int ready = concealer.Process(scratch, (int)frames, ref repaired);
+                        if (!ring.Write(repaired, ready))
+                        {
+                            // Far too much buffered (output was stuck): drop back to the target.
+                            ring.Skip(ring.Frames - target);
+                            ring.Write(repaired, ready);
+                        }
                     }
                     capClient.GetNextPacketSize(out packet);
                 }
@@ -306,7 +316,9 @@ internal sealed class StreamPlayer : IDisposable
                     }
 
                     int take = Math.Min(space, ring.Frames);
-                    if (take > 0) render.Write(ring, take, 0, ref fadeIn);
+                    bool runningDry = take == ring.Frames && padding + take < lowWater;
+                    // About to run dry: fade the last few ms out, so the music stops softly instead of with a click.
+                    if (take > 0) render.Write(ring, take, 0, ref fadeIn, runningDry ? Math.Min(take, rate / 200) : 0);
                     if (padding + take < lowWater)
                     {
                         // Ran dry: fill with silence and build the buffer up again before resuming.
@@ -317,6 +329,13 @@ internal sealed class StreamPlayer : IDisposable
                         render.WriteSilence(Math.Min(space - take, rate / 50));
                     }
 
+                    if (now >= nextRepairLog && (concealer.GapsConcealed != loggedGaps || concealer.ClicksRepaired != loggedClicks || glitches != loggedGlitches))
+                    {
+                        Log($"{_deviceName}: repaired {concealer.GapsConcealed - loggedGaps} dropout(s) and {concealer.ClicksRepaired - loggedClicks} click(s)"
+                            + (glitches != loggedGlitches ? $", {glitches - loggedGlitches} capture glitch(es)" : ""));
+                        loggedGaps = concealer.GapsConcealed; loggedClicks = concealer.ClicksRepaired; loggedGlitches = glitches;
+                        nextRepairLog = now + Stopwatch.Frequency * 60;
+                    }
                     if (now >= nextLog && Underruns != loggedUnderruns)
                     {
                         Log($"{_deviceName}: {Underruns - loggedUnderruns} buffer underrun(s), buffer now {target * 1000 / rate} ms");
@@ -441,12 +460,12 @@ internal sealed class StreamPlayer : IDisposable
             Render.ReleaseBuffer((uint)frames, AUDCLNT_BUFFERFLAGS_SILENT);
         }
 
-        public void Write(Ring ring, int frames, int silence, ref int fadeIn)
+        public void Write(Ring ring, int frames, int silence, ref int fadeIn, int fadeOut = 0)
         {
             int total = frames + silence;
             if (total <= 0 || Render is null) return;
             Render.GetBuffer((uint)total, out IntPtr data);
-            ring.ReadTo(data, frames, ref fadeIn);
+            ring.ReadTo(data, frames, ref fadeIn, fadeOut);
             if (silence > 0)
             {
                 // zero the tail
@@ -495,9 +514,10 @@ internal sealed class StreamPlayer : IDisposable
             return true;
         }
 
-        public void ReadTo(IntPtr dst, int frames, ref int fadeIn)
+        public void ReadTo(IntPtr dst, int frames, ref int fadeIn, int fadeOut = 0)
         {
             int samples = frames * _ch, done = 0;
+            int fadeFrom = (frames - fadeOut) * _ch; // the last fadeOut frames ramp down to silence
             while (done < samples)
             {
                 int chunk = Math.Min(_copy.Length - _copy.Length % _ch, samples - done);
@@ -510,6 +530,8 @@ internal sealed class StreamPlayer : IDisposable
                         // linear 0->1 ramp over the remaining fade frames
                         v *= 1f - (float)Math.Max(0, fadeIn - frameIndex) / (fadeIn + 1);
                     }
+                    if (fadeOut > 0 && done + i >= fadeFrom)
+                        v *= (float)(frames - (done + i) / _ch - 1) / fadeOut;
                     _copy[i] = v;
                 }
                 if (fadeIn > 0) fadeIn = Math.Max(0, fadeIn - chunk / _ch);

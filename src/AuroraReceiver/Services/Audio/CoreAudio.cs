@@ -13,6 +13,7 @@ internal static class CoreAudio
     public const int AUDCLNT_STREAMFLAGS_RATEADJUST = 0x00100000;
     public const int AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
     public const int AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = unchecked((int)0x80000000);
+    public const int AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY = 0x1;
     public const int AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
 
     public static IMMDeviceEnumerator NewEnumerator() => (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
