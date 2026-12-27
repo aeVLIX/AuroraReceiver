@@ -184,19 +184,17 @@ internal sealed class StreamPlayer : IDisposable
             cap.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, mix, IntPtr.Zero);
             capClient = Service<IAudioCaptureClient>(cap);
 
-            var ring = new Ring(rate * channels * 2, channels); // 2 s capacity
-            int target = (int)(rate * TargetSeconds), maxTarget = (int)(rate * MaxSeconds);
-            int lowWater = rate / 100; // 10 ms left in the output = about to run dry
+            var playout = new Playout(channels, rate, TargetSeconds, MaxSeconds);
             var scratch = new float[rate * channels / 5];
-            var repaired = new float[scratch.Length];
-            var concealer = new Concealer(channels, rate);
-            int glitches = 0, loggedGaps = 0, loggedClicks = 0, loggedGlitches = 0;
-            long nextRepairLog = 0;
+            var outBuf = new float[rate * channels / 5];
+            double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
 
-            bool playing = false, idle = true;
-            double avgLevel = target, appliedRatio = 1;
-            int fadeIn = 0, dropCounter = 0, loggedUnderruns = 0;
-            long silentSince = Stopwatch.GetTimestamp(), nextOpenTry = 0, nextRateChange = 0, nextLog = 0, lastData = 0;
+            bool idle = true;
+            double appliedRatio = 1;
+            int loggedUnderruns = 0, loggedGaps = 0, loggedClicks = 0, loggedExp = 0, loggedComp = 0;
+            long silentSince = Stopwatch.GetTimestamp(), nextOpenTry = 0, nextRateChange = 0, nextLog = 0;
+            // diagnostics: how much of real time the phone's stream actually delivered
+            long statSince = 0, statFrames = 0, glitches = 0, lostByPosition = 0; ulong expectPos = 0;
 
             cap.Start();
             Log($"playing '{sessionName}' ({rate} Hz)");
@@ -211,8 +209,10 @@ internal sealed class StreamPlayer : IDisposable
                 capClient.GetNextPacketSize(out uint packet);
                 while (packet > 0)
                 {
-                    capClient.GetBuffer(out IntPtr data, out uint frames, out uint flags, out _, out _);
+                    capClient.GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devicePos, out _);
                     if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) glitches++;
+                    if (expectPos != 0 && devicePos > expectPos) lostByPosition += (long)(devicePos - expectPos);
+                    expectPos = devicePos + frames;
                     bool loud = false;
                     int samples = (int)frames * channels;
                     if (scratch.Length < samples) scratch = new float[samples];
@@ -222,44 +222,30 @@ internal sealed class StreamPlayer : IDisposable
                     for (int i = 0; i < samples && !loud; i += 8) loud = Math.Abs(scratch[i]) > 0.00003f;
                     capClient.ReleaseBuffer(frames);
 
-                    if (!idle && playing && lastData != 0)
-                    {
-                        // Bluetooth just went quiet for this long. Keep at least 1.5x that (+50 ms) in
-                        // hand, so the next delay like it is absorbed before it can run the buffer dry.
-                        double gap = (now - lastData) / (double)Stopwatch.Frequency;
-                        int needed = (int)(rate * (gap * 1.5 + 0.05));
-                        if (needed > target && target < maxTarget)
-                        {
-                            target = Math.Min(maxTarget, needed);
-                            Log($"{_deviceName}: Bluetooth delay of {gap * 1000:0} ms, buffer now {target * 1000 / rate} ms");
-                        }
-                    }
-                    lastData = now;
                     if (loud)
                     {
                         silentSince = now;
-                        if (idle) { idle = false; playing = false; ring.Clear(); concealer.Reset(); }
+                        if (idle) { idle = false; playout.Reset(); statSince = now; statFrames = 0; }
                     }
                     if (!idle)
                     {
-                        // Patch lost packets and clicks that the weak radio link left in the audio.
-                        int ready = concealer.Process(scratch, (int)frames, ref repaired);
-                        if (!ring.Write(repaired, ready))
-                        {
-                            // Far too much buffered (output was stuck): drop back to the target.
-                            ring.Skip(ring.Frames - target);
-                            ring.Write(repaired, ready);
-                        }
+                        playout.Push(scratch, (int)frames, Seconds(now));
+                        statFrames += frames;
                     }
                     capClient.GetNextPacketSize(out packet);
+                }
+                if (playout.GrewForGap is double gap)
+                {
+                    playout.GrewForGap = null;
+                    Log($"{_deviceName}: Bluetooth delay of {gap * 1000:0} ms, buffer now {playout.TargetFrames * 1000 / rate} ms");
                 }
 
                 // ---- 2. long silence (paused): release the output so nothing runs while idle
                 if (!idle && Stopwatch.GetElapsedTime(silentSince).TotalSeconds > IdleAfterSeconds)
                 {
-                    idle = true; playing = false;
+                    idle = true;
                     render.Close();
-                    ring.Clear();
+                    playout.Reset();
                     continue;
                 }
                 if (idle) continue;
@@ -272,11 +258,12 @@ internal sealed class StreamPlayer : IDisposable
                     render.Close();
                     if (!render.Open(en, rate, channels))
                     {
-                        playing = false;
+                        playout.Rebuffer();
                         nextOpenTry = now + Stopwatch.Frequency; // no output device: retry in 1 s
                         continue;
                     }
-                    playing = false; // pre-buffer again on the new device
+                    playout.Rebuffer(); // pre-buffer again on the new device
+                    playout.HasRateControl = render.Clock is not null;
                     appliedRatio = 1;
                 }
 
@@ -285,63 +272,32 @@ internal sealed class StreamPlayer : IDisposable
                 {
                     render.Client!.GetCurrentPadding(out uint padding);
                     int space = (int)(render.BufferFrames - padding);
-                    int level = ring.Frames + (int)padding;
+                    int take = playout.Pull(space, (int)padding, Seconds(now), ref outBuf, out int silence);
+                    if (playout.JustStarted) MuteWindowsCopy(sessionName); // a new output device has its own copy to mute
+                    if (take + silence > 0) render.Write(outBuf, take, silence);
 
-                    if (!playing)
+                    // Clock drift: follow it with a tiny rate change on the output.
+                    if (render.Clock is not null && now >= nextRateChange && Math.Abs(playout.Ratio - appliedRatio) > 0.00002)
                     {
-                        if (ring.Frames < target) continue; // still filling up (output plays silence)
-                        playing = true;
-                        fadeIn = rate / 200; // 5 ms fade-in so (re)starting never clicks
-                        avgLevel = level;
-                        MuteWindowsCopy(sessionName); // a new output device has its own copy to mute
-                    }
-
-                    // Clock drift: steer the buffer level towards the target with a tiny rate change.
-                    avgLevel += (level - avgLevel) * 0.03; // ~1 s smoothing at 32 polls/s
-                    double error = (avgLevel - target) / rate; // seconds away from target
-                    if (render.Clock is not null)
-                    {
-                        double ratio = 1 + Math.Clamp(error * 0.04, -0.004, 0.004);
-                        if (now >= nextRateChange && Math.Abs(ratio - appliedRatio) > 0.00002)
-                        {
-                            try { render.Clock.SetSampleRate((float)(rate * ratio)); appliedRatio = ratio; } catch { }
-                            nextRateChange = now + Stopwatch.Frequency / 4;
-                        }
-                    }
-                    else if (Math.Abs(error) > 0.04 && ++dropCounter >= 4)
-                    {
-                        // No rate control on this device: drop or repeat one frame now and then.
-                        dropCounter = 0;
-                        if (error > 0) ring.Skip(1); else ring.RepeatLast();
+                        try { render.Clock.SetSampleRate((float)(rate * playout.Ratio)); appliedRatio = playout.Ratio; } catch { }
+                        nextRateChange = now + Stopwatch.Frequency / 4;
                     }
 
-                    int take = Math.Min(space, ring.Frames);
-                    bool runningDry = take == ring.Frames && padding + take < lowWater;
-                    // About to run dry: fade the last few ms out, so the music stops softly instead of with a click.
-                    if (take > 0) render.Write(ring, take, 0, ref fadeIn, runningDry ? Math.Min(take, rate / 200) : 0);
-                    if (padding + take < lowWater)
+                    if (now >= nextLog && (playout.Underruns != loggedUnderruns || playout.GapsConcealed != loggedGaps
+                        || playout.ClicksRepaired != loggedClicks || playout.Expansions != loggedExp || playout.Compressions != loggedComp))
                     {
-                        // Ran dry: fill with silence and build the buffer up again before resuming.
-                        Underruns++;
-                        // A weak link needs more in hand: grow the buffer 50 ms per underrun, up to 0.6 s.
-                        if (target < maxTarget) target = Math.Min(maxTarget, target + rate / 20);
-                        playing = false;
-                        render.WriteSilence(Math.Min(space - take, rate / 50));
-                    }
-
-                    if (now >= nextRepairLog && (concealer.GapsConcealed != loggedGaps || concealer.ClicksRepaired != loggedClicks || glitches != loggedGlitches))
-                    {
-                        Log($"{_deviceName}: repaired {concealer.GapsConcealed - loggedGaps} dropout(s) and {concealer.ClicksRepaired - loggedClicks} click(s)"
-                            + (glitches != loggedGlitches ? $", {glitches - loggedGlitches} capture glitch(es)" : ""));
-                        loggedGaps = concealer.GapsConcealed; loggedClicks = concealer.ClicksRepaired; loggedGlitches = glitches;
-                        nextRepairLog = now + Stopwatch.Frequency * 60;
-                    }
-                    if (now >= nextLog && Underruns != loggedUnderruns)
-                    {
-                        Log($"{_deviceName}: {Underruns - loggedUnderruns} buffer underrun(s), buffer now {target * 1000 / rate} ms");
-                        loggedUnderruns = Underruns;
+                        double secs = Seconds(now - statSince);
+                        string got = secs > 5 ? $", stream delivered {100.0 * statFrames / (secs * rate):0.0}% of real time" : "";
+                        Log($"{_deviceName}: {playout.Underruns - loggedUnderruns} underrun(s), buffer {playout.TargetFrames * 1000 / rate} ms; "
+                            + $"repaired {playout.GapsConcealed - loggedGaps} dropout(s), {playout.ClicksRepaired - loggedClicks} click(s); "
+                            + $"stretched +{playout.Expansions - loggedExp}/-{playout.Compressions - loggedComp}{got}"
+                            + (glitches > 0 || lostByPosition > 0 ? $"; capture glitches {glitches}, lost {lostByPosition * 1000 / rate} ms" : ""));
+                        loggedUnderruns = playout.Underruns; loggedGaps = playout.GapsConcealed; loggedClicks = playout.ClicksRepaired;
+                        loggedExp = playout.Expansions; loggedComp = playout.Compressions;
+                        glitches = 0; lostByPosition = 0; statSince = now; statFrames = 0;
                         nextLog = now + Stopwatch.Frequency * 60;
                     }
+                    Underruns = playout.Underruns;
                 }
                 catch (COMException)
                 {
@@ -460,12 +416,12 @@ internal sealed class StreamPlayer : IDisposable
             Render.ReleaseBuffer((uint)frames, AUDCLNT_BUFFERFLAGS_SILENT);
         }
 
-        public void Write(Ring ring, int frames, int silence, ref int fadeIn, int fadeOut = 0)
+        public void Write(float[] src, int frames, int silence)
         {
             int total = frames + silence;
             if (total <= 0 || Render is null) return;
             Render.GetBuffer((uint)total, out IntPtr data);
-            ring.ReadTo(data, frames, ref fadeIn, fadeOut);
+            if (frames > 0) Marshal.Copy(src, 0, data, frames * _channels);
             if (silence > 0)
             {
                 // zero the tail
@@ -481,64 +437,6 @@ internal sealed class StreamPlayer : IDisposable
             try { Client?.Stop(); } catch { }
             Release(Clock); Release(Render); Release(Client);
             Clock = null; Render = null; Client = null;
-        }
-    }
-
-    // ---------------------------------------------------------------- jitter buffer
-
-    private sealed class Ring
-    {
-        private readonly float[] _buf;
-        private readonly int _ch;
-        private long _read, _write; // in samples
-        private readonly float[] _copy = new float[4096];
-
-        public Ring(int samples, int channels) { _buf = new float[samples]; _ch = channels; }
-
-        public int Frames => (int)((_write - _read) / _ch);
-        public void Clear() => _read = _write;
-        public void Skip(int frames) { if (frames > 0) _read = Math.Min(_write, _read + (long)frames * _ch); }
-
-        public void RepeatLast()
-        {
-            if (Frames == 0) return;
-            _read = Math.Max(0, _read - _ch); // play the previous frame once more
-        }
-
-        public bool Write(float[] src, int frames)
-        {
-            int samples = frames * _ch;
-            if (_write - _read + samples > _buf.Length) return false;
-            for (int i = 0; i < samples; i++) _buf[(_write + i) % _buf.Length] = src[i];
-            _write += samples;
-            return true;
-        }
-
-        public void ReadTo(IntPtr dst, int frames, ref int fadeIn, int fadeOut = 0)
-        {
-            int samples = frames * _ch, done = 0;
-            int fadeFrom = (frames - fadeOut) * _ch; // the last fadeOut frames ramp down to silence
-            while (done < samples)
-            {
-                int chunk = Math.Min(_copy.Length - _copy.Length % _ch, samples - done);
-                for (int i = 0; i < chunk; i++)
-                {
-                    float v = _buf[(_read + i) % _buf.Length];
-                    if (fadeIn > 0)
-                    {
-                        int frameIndex = i / _ch;
-                        // linear 0->1 ramp over the remaining fade frames
-                        v *= 1f - (float)Math.Max(0, fadeIn - frameIndex) / (fadeIn + 1);
-                    }
-                    if (fadeOut > 0 && done + i >= fadeFrom)
-                        v *= (float)(frames - (done + i) / _ch - 1) / fadeOut;
-                    _copy[i] = v;
-                }
-                if (fadeIn > 0) fadeIn = Math.Max(0, fadeIn - chunk / _ch);
-                Marshal.Copy(_copy, 0, dst + done * 4, chunk);
-                _read += chunk;
-                done += chunk;
-            }
         }
     }
 

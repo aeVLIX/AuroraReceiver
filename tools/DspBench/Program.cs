@@ -5,8 +5,10 @@ using AuroraReceiver.Services.Audio;
 // Usage: DspBench [folder with .wav files]   (default: C:\Windows\Media)
 
 const int Rate = 44100, Ch = 2;
-string dir = args.Length > 0 ? args[0] : @"C:\Windows\Media";
+bool sim = args.Length > 0 && args[0] == "sim";
+string dir = args.Length > (sim ? 1 : 0) ? args[sim ? 1 : 0] : @"C:\Windows\Media";
 var clean = LoadAll(dir);
+if (sim) { Sim.Run(clean, ClickTimes); return; }
 int frames = clean.Length / Ch;
 Console.WriteLine($"test audio: {frames / (double)Rate:0.0} s from {dir}");
 

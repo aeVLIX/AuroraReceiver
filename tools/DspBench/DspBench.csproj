@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\AuroraReceiver\Services\Audio\Concealer.cs" Link="Concealer.cs" />
+    <Compile Include="..\..\src\AuroraReceiver\Services\Audio\Playout.cs" Link="Playout.cs" />
   </ItemGroup>
 </Project>
